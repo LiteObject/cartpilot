@@ -48,9 +48,70 @@ const CANONICAL_TEXT_REPLACEMENTS: Array<{ pattern: RegExp; replacement: string 
     { pattern: /\b(?:two\s+percent|2\s*percent)\b/gi, replacement: "2%" }
 ];
 const OLLAMA_EMPTY_RESPONSE_MESSAGE = "Ollama returned an empty response after retries.";
+const OLLAMA_CIRCUIT_OPEN_MESSAGE = "Ollama circuit is temporarily open after repeated empty responses.";
+const OLLAMA_CIRCUIT_FAILURE_THRESHOLD = 2;
+const OLLAMA_CIRCUIT_OPEN_MS = 60_000;
+
+interface OllamaCircuitState {
+    consecutiveEmptyFailures: number;
+    openUntil: number | null;
+}
+
+const ollamaCircuitStates = new Map<string, OllamaCircuitState>();
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+}
+
+function getCircuitKey(config: LlmConfig): string {
+    return `${resolveGenerateEndpoint(config.endpoint)}|${config.model.trim()}`;
+}
+
+function getCircuitState(config: LlmConfig): OllamaCircuitState {
+    const key = getCircuitKey(config);
+    const existing = ollamaCircuitStates.get(key);
+
+    if (existing) {
+        return existing;
+    }
+
+    const initialState: OllamaCircuitState = {
+        consecutiveEmptyFailures: 0,
+        openUntil: null
+    };
+
+    ollamaCircuitStates.set(key, initialState);
+    return initialState;
+}
+
+function getCircuitOpenRemainingMs(state: OllamaCircuitState, now = Date.now()): number | null {
+    if (state.openUntil === null) {
+        return null;
+    }
+
+    if (state.openUntil <= now) {
+        state.openUntil = null;
+        return null;
+    }
+
+    return state.openUntil - now;
+}
+
+function resetCircuitState(state: OllamaCircuitState): void {
+    state.consecutiveEmptyFailures = 0;
+    state.openUntil = null;
+}
+
+function recordEmptyResponseFailure(state: OllamaCircuitState, now = Date.now()): number | null {
+    state.consecutiveEmptyFailures += 1;
+
+    if (state.consecutiveEmptyFailures < OLLAMA_CIRCUIT_FAILURE_THRESHOLD) {
+        return null;
+    }
+
+    state.consecutiveEmptyFailures = 0;
+    state.openUntil = now + OLLAMA_CIRCUIT_OPEN_MS;
+    return state.openUntil;
 }
 
 function logFallback(stage: FallbackStage, error: unknown, details: Record<string, unknown>): void {
@@ -60,7 +121,7 @@ function logFallback(stage: FallbackStage, error: unknown, details: Record<strin
         ...details
     };
 
-    if (reason === OLLAMA_EMPTY_RESPONSE_MESSAGE) {
+    if (reason === OLLAMA_EMPTY_RESPONSE_MESSAGE || reason.startsWith(OLLAMA_CIRCUIT_OPEN_MESSAGE)) {
         console.debug(`CartPilot ${stage} fallback engaged.`, payload);
         return;
     }
@@ -226,6 +287,13 @@ async function callOllamaJson<T>(prompt: string, config: LlmConfig): Promise<T> 
         throw new Error("Missing Ollama model.");
     }
 
+    const circuitState = getCircuitState(config);
+    const openRemainingMs = getCircuitOpenRemainingMs(circuitState);
+
+    if (openRemainingMs !== null) {
+        throw new Error(`${OLLAMA_CIRCUIT_OPEN_MESSAGE} Retry in ${Math.ceil(openRemainingMs / 1000)}s.`);
+    }
+
     let lastPayload: OllamaGenerateResponse | undefined;
 
     for (let attempt = 0; attempt <= OLLAMA_EMPTY_RETRIES; attempt++) {
@@ -243,8 +311,18 @@ async function callOllamaJson<T>(prompt: string, config: LlmConfig): Promise<T> 
         const responseText = lastPayload.response?.trim();
 
         if (responseText) {
-            return JSON.parse(responseText) as T;
+            const parsed = JSON.parse(responseText) as T;
+            resetCircuitState(circuitState);
+            return parsed;
         }
+    }
+
+    const openedUntil = recordEmptyResponseFailure(circuitState);
+
+    if (openedUntil !== null) {
+        const retrySeconds = Math.ceil((openedUntil - Date.now()) / 1000);
+        console.debug(`CartPilot: opening Ollama circuit for ${retrySeconds}s after repeated empty responses.`);
+        throw new Error(`${OLLAMA_CIRCUIT_OPEN_MESSAGE} Retry in ${retrySeconds}s.`);
     }
 
     throw new Error(OLLAMA_EMPTY_RESPONSE_MESSAGE);
