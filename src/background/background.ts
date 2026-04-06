@@ -7,7 +7,25 @@ import type {
   RuntimeMessage
 } from "../shared/messages";
 import { getCurrentSite, isSupportedSite } from "../shared/site";
-import type { BootstrapData, ExtensionSettings, RunState, SiteId } from "../shared/types";
+import type { BootstrapData, CapturedSearchResponse, ExtensionSettings, RunState, SiteId, SupportedSite } from "../shared/types";
+
+const latestNetworkCaptures = new Map<string, CapturedSearchResponse>();
+
+function getNetworkCaptureKey(tabId: number, site: SupportedSite): string {
+  return `${tabId}:${site}`;
+}
+
+function setLatestNetworkCapture(tabId: number, site: SupportedSite, capture: CapturedSearchResponse): void {
+  latestNetworkCaptures.set(getNetworkCaptureKey(tabId, site), capture);
+}
+
+function getLatestNetworkCapture(tabId: number, site: SupportedSite): CapturedSearchResponse | null {
+  return latestNetworkCaptures.get(getNetworkCaptureKey(tabId, site)) ?? null;
+}
+
+function clearLatestNetworkCapture(tabId: number, site: SupportedSite): void {
+  latestNetworkCaptures.delete(getNetworkCaptureKey(tabId, site));
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -194,6 +212,8 @@ async function startRun(items: string[], settings: ExtensionSettings): Promise<B
     ]
   };
 
+  clearLatestNetworkCapture(tab.id, site);
+
   await setRunState(runState);
 
   try {
@@ -375,8 +395,35 @@ async function applyFlowMessage(message: ContentToBackgroundMessage, sender: chr
           pendingConfirmation: null,
           completedAt: Date.now()
         };
+
+      default:
+        return current;
     }
   });
+}
+
+async function handleContentCaptureMessage(
+  message: ContentToBackgroundMessage,
+  sender: chrome.runtime.MessageSender
+): Promise<unknown> {
+  const tabId = sender.tab?.id;
+
+  if (!tabId) {
+    return null;
+  }
+
+  switch (message.type) {
+    case "NETWORK_CAPTURE_UPSERT":
+      setLatestNetworkCapture(tabId, message.payload.site, message.payload);
+      return null;
+
+    case "NETWORK_CAPTURE_CLEAR":
+      clearLatestNetworkCapture(tabId, message.site);
+      return null;
+
+    case "GET_LATEST_NETWORK_CAPTURE":
+      return getLatestNetworkCapture(tabId, message.site);
+  }
 }
 
 async function handleUiMessage(message: UiToBackgroundMessage): Promise<unknown> {
@@ -421,6 +468,10 @@ async function initializeExtensionState(): Promise<void> {
 async function handleMessage(message: RuntimeMessage, sender: chrome.runtime.MessageSender): Promise<unknown> {
   if (message.type.startsWith("FLOW_")) {
     return applyFlowMessage(message as ContentToBackgroundMessage, sender);
+  }
+
+  if (message.type.startsWith("NETWORK_CAPTURE") || message.type === "GET_LATEST_NETWORK_CAPTURE") {
+    return handleContentCaptureMessage(message as ContentToBackgroundMessage, sender);
   }
 
   return handleUiMessage(message as UiToBackgroundMessage);

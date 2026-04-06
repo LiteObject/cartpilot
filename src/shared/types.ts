@@ -4,6 +4,7 @@ export type SiteId = SupportedSite | "unsupported";
 export type RunStatus = "idle" | "running" | "waiting" | "completed" | "cancelled" | "error";
 
 export type PriceIntent = "none" | "cheapest" | "cheapest-unit-price";
+export type NetworkCaptureMode = "off" | "enrich-only" | "prefer-structured";
 
 export type ProgressStage =
     | "queued"
@@ -30,6 +31,7 @@ export interface RunConfig {
     maxResults: number;
     minHumanDelayMs: number;
     maxHumanDelayMs: number;
+    networkCaptureMode: NetworkCaptureMode;
 }
 
 export interface ExtensionSettings {
@@ -46,6 +48,32 @@ export interface ProductCandidate {
     productUrl: string | null;
     hasDirectAdd: boolean;
     summary: string;
+}
+
+export interface StructuredProduct {
+    site: SupportedSite;
+    source: "network";
+    productId: string | null;
+    sku: string | null;
+    title: string;
+    brand: string | null;
+    price: number | null;
+    unitPrice: number | null;
+    rating: number | null;
+    reviewCount: number | null;
+    productUrl: string | null;
+    imageUrl: string | null;
+    availability: string | null;
+    fulfillmentType: string | null;
+    rawRank: number | null;
+}
+
+export interface CapturedSearchResponse {
+    site: SupportedSite;
+    capturedAt: number;
+    requestUrl: string;
+    queryText: string | null;
+    products: StructuredProduct[];
 }
 
 export interface NormalizationResult {

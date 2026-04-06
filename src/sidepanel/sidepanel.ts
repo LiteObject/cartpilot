@@ -229,7 +229,8 @@ function readSettingsFromForm(): ExtensionSettings {
             dryRun: elements.dryRunToggle.checked,
             maxResults: 5,
             minHumanDelayMs: 350,
-            maxHumanDelayMs: 900
+            maxHumanDelayMs: 900,
+            networkCaptureMode: "enrich-only"
         }
     };
 }

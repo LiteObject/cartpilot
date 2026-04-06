@@ -13,6 +13,8 @@ const buildOptions = {
     entryPoints: [
         path.join(srcDir, "background/background.ts"),
         path.join(srcDir, "content/content.ts"),
+        path.join(srcDir, "content/networkBridge.ts"),
+        path.join(srcDir, "content/networkTapMain.ts"),
         path.join(srcDir, "sidepanel/sidepanel.ts")
     ],
     bundle: true,

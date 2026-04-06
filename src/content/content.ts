@@ -1,4 +1,5 @@
 import { extractPriceIntent, normalizeQuery, selectProduct } from "../llm/llm";
+import { enrichScrapedProducts } from "../network/normalize";
 import type {
     BackgroundToContentMessage,
     ConfirmationDecision,
@@ -6,6 +7,7 @@ import type {
     MessageResponse
 } from "../shared/messages";
 import type {
+    CapturedSearchResponse,
     ConfirmationRequest,
     ExtensionSettings,
     ItemResult,
@@ -36,12 +38,32 @@ function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-async function sendToBackground(message: ContentToBackgroundMessage): Promise<void> {
+async function sendToBackgroundForData<T>(message: ContentToBackgroundMessage): Promise<T> {
     const response = (await chrome.runtime.sendMessage(message)) as MessageResponse;
 
     if (!response.ok) {
         throw new Error(response.error ?? "Background message failed.");
     }
+
+    return response.data as T;
+}
+
+async function sendToBackground(message: ContentToBackgroundMessage): Promise<void> {
+    await sendToBackgroundForData<void>(message);
+}
+
+async function getLatestNetworkCapture(site: SupportedSite): Promise<CapturedSearchResponse | null> {
+    return sendToBackgroundForData<CapturedSearchResponse | null>({
+        type: "GET_LATEST_NETWORK_CAPTURE",
+        site
+    });
+}
+
+async function clearLatestNetworkCapture(site: SupportedSite): Promise<void> {
+    await sendToBackground({
+        type: "NETWORK_CAPTURE_CLEAR",
+        site
+    });
 }
 
 async function reportProgress(
@@ -140,6 +162,7 @@ async function waitForConfirmation(item: string, product: ProductCandidate): Pro
 async function processItem(item: string, site: SupportedSite, settings: ExtensionSettings): Promise<ItemResult> {
     const adapter = getSiteAdapter(site);
     const { intent: priceIntent, cleanedItem } = extractPriceIntent(item);
+    const networkCaptureMode = settings.run.networkCaptureMode;
     let extraContext = "";
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -156,11 +179,33 @@ async function processItem(item: string, site: SupportedSite, settings: Extensio
         }
 
         await reportProgress("searching", `Searching for ${normalizedQuery}...`, item);
-        await adapter.search(normalizedQuery);
+
+        if (networkCaptureMode !== "off") {
+            await clearLatestNetworkCapture(site).catch((error) => {
+                console.debug(`CartPilot [${site}]: unable to clear prior network capture. ${errorMessage(error)}`);
+            });
+        }
+
+        await adapter.search(normalizedQuery, { priceIntent });
 
         assertNotCancelled();
         await reportProgress("scraping", `Scraping ${site} results for ${item}...`, item);
-        const scrapedProducts = await adapter.getTopProducts(settings.run.maxResults);
+        let scrapedProducts = await adapter.getTopProducts(settings.run.maxResults);
+
+        if (networkCaptureMode !== "off") {
+            const capture = await getLatestNetworkCapture(site).catch((error) => {
+                console.debug(`CartPilot [${site}]: unable to read latest network capture. ${errorMessage(error)}`);
+                return null;
+            });
+
+            if (capture?.products.length) {
+                const enriched = enrichScrapedProducts(site, scrapedProducts, capture.products, networkCaptureMode);
+                scrapedProducts = enriched.products;
+                console.debug(`CartPilot [${site}]: enriched ${enriched.matchedCount}/${scrapedProducts.length} scraped products from ${capture.products.length} structured candidates.`);
+            } else {
+                console.debug(`CartPilot [${site}]: no structured network capture available; using DOM-only candidates.`);
+            }
+        }
 
         if (scrapedProducts.length === 0) {
             return {

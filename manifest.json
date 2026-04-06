@@ -30,9 +30,30 @@
         "https://www.heb.com/*"
       ],
       "js": [
+        "content/networkBridge.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.walmart.com/*",
+        "https://www.heb.com/*"
+      ],
+      "js": [
         "content/content.js"
       ],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "content/networkTapMain.js"
+      ],
+      "matches": [
+        "https://www.walmart.com/*",
+        "https://www.heb.com/*"
+      ]
     }
   ]
 }

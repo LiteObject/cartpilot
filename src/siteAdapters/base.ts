@@ -1,4 +1,4 @@
-import type { ProductCandidate, SupportedSite } from "../shared/types";
+import type { PriceIntent, ProductCandidate, SupportedSite } from "../shared/types";
 import {
     dispatchTextInput,
     findButtonByText,
@@ -22,9 +22,13 @@ export interface ScrapedProduct {
     addButton: HTMLElement | null;
 }
 
+export interface SearchOptions {
+    priceIntent?: PriceIntent;
+}
+
 export interface SiteAdapter {
     id: SupportedSite;
-    search(query: string): Promise<void>;
+    search(query: string, options?: SearchOptions): Promise<void>;
     getTopProducts(limit: number): Promise<ScrapedProduct[]>;
     addToCart(product: ScrapedProduct): Promise<void>;
     dismissInterruptions(): Promise<void>;
@@ -47,6 +51,12 @@ export interface GenericAdapterConfig {
     dismissButtonTexts?: string[];
     /** Selectors for the grid/list container holding product cards as direct children. */
     gridContainerSelectors?: string[];
+    sortTriggerSelectors?: string[];
+    sortLowToHighOptionSelectors?: string[];
+    sortLowToHighUrlParam?: {
+        name: string;
+        value: string;
+    };
 }
 
 function buildSummary(candidate: Omit<ProductCandidate, "summary">): string {
@@ -92,7 +102,7 @@ export class GenericSiteAdapter implements SiteAdapter {
         this.id = config.id;
     }
 
-    public async search(query: string): Promise<void> {
+    public async search(query: string, options: SearchOptions = {}): Promise<void> {
         const input = await waitForSelectors<HTMLInputElement>(this.config.searchInputSelectors, { timeoutMs: 12000 }).catch(() => {
             throw new Error(`Timed out after 12000ms waiting for the ${this.id} search input.`);
         });
@@ -126,6 +136,236 @@ export class GenericSiteAdapter implements SiteAdapter {
         }
 
         await humanDelay(350, 700);
+
+        await this.waitForResultsReady(8000);
+
+        if (options.priceIntent && options.priceIntent !== "none") {
+            await this.sortResultsForPriceIntent(options.priceIntent);
+        }
+    }
+
+    private async sortResultsForPriceIntent(priceIntent: PriceIntent): Promise<void> {
+        const previousUrl = window.location.href;
+        const previousSnapshot = this.captureResultSnapshot();
+
+        if (await this.applyLowToHighSortViaUi()) {
+            console.debug(`CartPilot [${this.id}]: applying low-to-high price sort via UI for ${priceIntent}.`);
+            await this.waitForSortRefresh(previousUrl, previousSnapshot);
+            return;
+        }
+
+        if (this.config.sortLowToHighUrlParam) {
+            console.debug(`CartPilot [${this.id}]: skipping URL-based price sort for ${priceIntent} because full-page navigation resets the running content script.`);
+        }
+
+        console.debug(`CartPilot [${this.id}]: unable to apply price sort for ${priceIntent}; using default search ordering.`);
+    }
+
+    private applyLowToHighSortViaUrl(): boolean {
+        const sortParam = this.config.sortLowToHighUrlParam;
+
+        if (!sortParam) {
+            return false;
+        }
+
+        try {
+            const currentUrl = new URL(window.location.href);
+
+            if (currentUrl.searchParams.get(sortParam.name) === sortParam.value) {
+                return true;
+            }
+
+            currentUrl.searchParams.set(sortParam.name, sortParam.value);
+            window.location.assign(currentUrl.toString());
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    private async applyLowToHighSortViaUi(): Promise<boolean> {
+        const select = this.findSortSelect();
+
+        if (select && this.selectLowToHighOption(select)) {
+            return true;
+        }
+
+        const directOption = this.findLowToHighOptionElement();
+
+        if (directOption) {
+            directOption.click();
+            return true;
+        }
+
+        const sortTrigger = this.findSortTrigger();
+
+        if (!sortTrigger) {
+            return false;
+        }
+
+        sortTrigger.click();
+        await humanDelay(200, 400);
+
+        const openedOption = this.findLowToHighOptionElement();
+
+        if (!openedOption) {
+            return false;
+        }
+
+        openedOption.click();
+        return true;
+    }
+
+    private async waitForResultsReady(timeoutMs: number): Promise<void> {
+        const selectors = this.config.readySelectors?.length
+            ? this.config.readySelectors
+            : this.config.resultCardSelectors;
+
+        await waitForSelectors(selectors, { timeoutMs }).catch(() => null);
+    }
+
+    private findSortSelect(): HTMLSelectElement | null {
+        const selects = queryAll<HTMLSelectElement>(["select"])
+            .filter((element) => this.isVisibleElement(element));
+
+        return (
+            selects.find((select) =>
+                Array.from(select.options).some((option) => this.looksLikeLowToHighSortOption(option.textContent))
+            ) ?? null
+        );
+    }
+
+    private selectLowToHighOption(select: HTMLSelectElement): boolean {
+        const option = Array.from(select.options).find((candidate) =>
+            this.looksLikeLowToHighSortOption(candidate.textContent)
+        );
+
+        if (!option) {
+            return false;
+        }
+
+        if (select.value !== option.value) {
+            select.value = option.value;
+            select.dispatchEvent(new Event("input", { bubbles: true }));
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+
+        return true;
+    }
+
+    private findSortTrigger(): HTMLElement | null {
+        if (this.config.sortTriggerSelectors?.length) {
+            const configured = queryAll<HTMLElement>(this.config.sortTriggerSelectors)
+                .find((element) => this.isVisibleElement(element));
+
+            if (configured) {
+                return configured;
+            }
+        }
+
+        const candidates = queryAll<HTMLElement>(["button, [role='button'], summary, label, a"])
+            .filter((element) => this.isVisibleElement(element));
+
+        return (
+            candidates.find((candidate) => {
+                const text = this.getElementSearchText(candidate);
+                return (
+                    text.includes("sort by") ||
+                    text === "sort" ||
+                    text.startsWith("sort ") ||
+                    text === "best match" ||
+                    text === "best matches" ||
+                    text === "relevance"
+                );
+            }) ?? null
+        );
+    }
+
+    private findLowToHighOptionElement(): HTMLElement | null {
+        if (this.config.sortLowToHighOptionSelectors?.length) {
+            const configured = queryAll<HTMLElement>(this.config.sortLowToHighOptionSelectors)
+                .filter((element) => this.isVisibleElement(element));
+
+            const configuredMatch = configured.find((candidate) =>
+                this.looksLikeLowToHighSortOption(this.getElementSearchText(candidate))
+            );
+
+            if (configuredMatch) {
+                return configuredMatch;
+            }
+        }
+
+        const candidates = queryAll<HTMLElement>(["button, [role='button'], [role='option'], [role='menuitem'], li, a, label"])
+            .filter((element) => this.isVisibleElement(element));
+
+        return (
+            candidates.find((candidate) => this.looksLikeLowToHighSortOption(this.getElementSearchText(candidate))) ?? null
+        );
+    }
+
+    private looksLikeLowToHighSortOption(value: string | null | undefined): boolean {
+        const text = normalizeWhitespace(value).toLowerCase();
+
+        if (!text) {
+            return false;
+        }
+
+        return (
+            text.includes("price low to high") ||
+            text.includes("price: low to high") ||
+            text.includes("price - low to high") ||
+            text.includes("low to high") ||
+            text.includes("lowest price") ||
+            text.includes("lowest first") ||
+            text.includes("lowest to highest price") ||
+            (text.includes("price") && text.includes("low") && text.includes("high"))
+        );
+    }
+
+    private getElementSearchText(element: HTMLElement): string {
+        return normalizeWhitespace(
+            [
+                element.textContent,
+                element.getAttribute("aria-label"),
+                element.getAttribute("title")
+            ].filter(Boolean).join(" ")
+        ).toLowerCase();
+    }
+
+    private captureResultSnapshot(): string {
+        const links = queryAll<HTMLAnchorElement>(this.config.productLinkSelectors)
+            .filter((link) => this.isVisibleElement(link))
+            .slice(0, 3)
+            .map((link) => `${link.href}|${normalizeWhitespace(link.textContent)}`);
+
+        if (links.length > 0) {
+            return links.join("||");
+        }
+
+        const titles = queryAll<HTMLElement>(this.config.titleSelectors)
+            .filter((element) => this.isVisibleElement(element))
+            .slice(0, 3)
+            .map((element) => normalizeWhitespace(element.textContent));
+
+        return titles.join("||");
+    }
+
+    private async waitForSortRefresh(previousUrl: string, previousSnapshot: string): Promise<void> {
+        await waitForCondition(() => {
+            if (window.location.href !== previousUrl) {
+                return window.location.href;
+            }
+
+            const nextSnapshot = this.captureResultSnapshot();
+
+            if (nextSnapshot && nextSnapshot !== previousSnapshot) {
+                return nextSnapshot;
+            }
+
+            return null;
+        }, { timeoutMs: 7000, intervalMs: 250 }).catch(() => null);
+
+        await humanDelay(450, 900);
     }
 
     public async getTopProducts(limit: number): Promise<ScrapedProduct[]> {

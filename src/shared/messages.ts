@@ -1,4 +1,5 @@
 import type {
+    CapturedSearchResponse,
     ClarificationRequest,
     ConfirmationRequest,
     ExtensionSettings,
@@ -41,7 +42,10 @@ export type ContentToBackgroundMessage =
     | { type: "FLOW_ITEM_RESULT"; result: ItemResult }
     | { type: "FLOW_COMPLETE" }
     | { type: "FLOW_CANCELLED" }
-    | { type: "FLOW_ERROR"; error: string };
+    | { type: "FLOW_ERROR"; error: string }
+    | { type: "NETWORK_CAPTURE_UPSERT"; payload: CapturedSearchResponse }
+    | { type: "NETWORK_CAPTURE_CLEAR"; site: SupportedSite }
+    | { type: "GET_LATEST_NETWORK_CAPTURE"; site: SupportedSite };
 
 export type RuntimeMessage = UiToBackgroundMessage | BackgroundToContentMessage | ContentToBackgroundMessage;
 

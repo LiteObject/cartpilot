@@ -59,5 +59,21 @@ export const walmartAdapter = new GenericSiteAdapter({
         '[data-item-id]',
         '[data-testid="list-view"]'
     ],
+    sortTriggerSelectors: [
+        'button[aria-label*="Sort"]',
+        'button[data-testid*="sort"]',
+        'button[data-automation-id*="sort"]',
+        '[role="button"][aria-haspopup="listbox"]'
+    ],
+    sortLowToHighOptionSelectors: [
+        '[role="option"]',
+        '[role="menuitem"]',
+        'li[role="option"]',
+        'button[aria-label*="low to high"]'
+    ],
+    sortLowToHighUrlParam: {
+        name: 'sort',
+        value: 'price_low'
+    },
     dismissButtonTexts: ["no thanks", "not now", "continue", "close"]
 });
